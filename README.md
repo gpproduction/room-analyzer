@@ -1,0 +1,139 @@
+# Room Analyzer
+
+GrowPoint's own sound level meter and real-time analyser (RTA). It runs on the FOH Mac and reads
+a calibrated measurement mic through the audio interface. Ten times a second it sends the level
+and spectrum to Backstage, which shows them on Front of House (`/sound`). Native macOS 14+,
+SwiftUI, Apple frameworks only.
+
+- **Level:** A-, C- and Z-weighted, Fast and Slow, in dB SPL. The big number is dB(A) Slow.
+- **Low end:** C minus A. A bigger number means more kick, bass and subs.
+- **Spectrum:** ⅓-octave bands from 25 Hz to 20 kHz (⅙ octave if you prefer).
+- **Input peak**, with a CLIP light at −0.5 dBFS.
+
+It lives in the menu bar ("88 dBA ●", with the dot green while Backstage is receiving). Its
+window has the big level, the spectrum and the panels for the input, calibration and Backstage.
+Closing the window keeps it measuring.
+
+## What's in here
+
+- `Sources/AnalyzerEngine`: the measuring maths, tested without a mic.
+  - `Weighting.swift`: A and C filters (IEC 61672-1)
+  - `SPLMeter.swift`: Fast and Slow time weighting, and the sample peak
+  - `Spectrum.swift` and `Bands.swift`: the FFT and the fractional-octave bands (IEC 61260-1)
+  - `MicCorrection.swift`: reads mic correction files
+  - `Calibration.swift`: the calibration maths and checks
+  - `Protocol.swift`: the messages Backstage expects
+- `Sources/AudioRing`: a small lock-free buffer between the audio input and the measuring queue.
+- `Sources/DesignKit`: colours and the Figtree font, shared with Camera Control.
+- `Sources/RoomAnalyzer`: the app.
+
+Build (on a Mac with Xcode 15 or later): `./build.sh` (or `./build.sh debug`) makes
+`Room Analyzer.app`, with the bundle ID `com.gpproduction.roomanalyzer`. `swift test` runs the tests.
+
+## Recommended mic chain
+
+1. **A measurement mic:** an omni condenser with its own correction file, such as a Dayton
+   EMM-6 or an Earthworks M23. Point it at the ceiling (90°
+   incidence) unless the correction file says otherwise.
+2. **Somewhere sensible:** near FOH at ear height, clear of the desk, not right against a wall,
+   and nowhere people will knock it.
+3. **An audio interface** with 48 V phantom power, such as a Focusrite Scarlett. Turn off any
+   "Air", pad or input processing.
+4. **Set the gain once:** with the band at its loudest, the input peak should stay below about
+   −6 dBFS. Then **leave it**. Gaffer-tape the knob if you need to.
+
+## How to calibrate
+
+You need a sound level calibrator (94 or 114 dB at 1 kHz) that fits the mic.
+
+1. Choose the interface and channel in the **Input** panel. The first time, macOS asks
+   whether Room Analyzer may use audio inputs: click **Allow**.
+2. If the mic came with a correction file, click **Import…** under *Mic correction file* and
+   choose it. Room Analyzer reads the usual two-column "frequency dB" text and skips header lines.
+3. Put the calibrator on the mic and switch it on.
+4. Choose **94 dB** or **114 dB** to match the calibrator.
+5. Click **Calibrate** and keep the room quiet for 3 seconds.
+
+Room Analyzer measures the level and saves it with the date, the interface, the channel and the
+correction file. If something looks wrong it tells you:
+
+- **Clipping** or **no signal**: nothing is saved. Fix it and try again.
+- **Not much of the sound is around 1 kHz** (the calibrator isn't seated, or the room is
+  noisy): it asks before saving.
+
+"Last calibrated …" shows in the Calibrate panel, in the menu bar and in Backstage.
+
+**Calibrate again** after changing the mic, the interface, the input or the gain, and every
+month or so.
+
+## How to connect to Backstage
+
+1. In Backstage, go to **Admin → Settings → Room Analyzer**, tick **Accept the Room Analyzer**,
+   save, and click **Copy key**.
+2. In Room Analyzer, open **Settings** (⌘,).
+3. Enter the Backstage address, for example `192.168.1.100:8080`.
+4. Paste the key.
+5. Give the Mac a name Backstage will show (for example "FOH Mac"), then click **Save**.
+6. The **Backstage** panel says *Sending to …* and the menu bar dot turns green. Backstage
+   shows *Receiving from FOH Mac*.
+
+If it can't connect, the Backstage panel says why: wrong address, can't reach the network, or
+the key was turned down. It keeps trying by itself: after 1, 2, 4, 8 and 16 seconds, then every
+30 seconds.
+
+**Open Room Analyzer at login** (in Settings) starts it whenever the FOH Mac starts.
+
+## Safeguards
+
+- **No uncalibrated numbers in Backstage.** Until this input is calibrated, every level goes
+  to Backstage as empty, never as a guess. Backstage shows the analyzer as connected, but no level.
+- **A calibration belongs to one input.** It's saved with the interface and channel. Choose a
+  different one and a red banner says the calibration is for another input, and levels stop
+  going to Backstage until you calibrate it.
+- **Loud when the input disappears.** If the interface is unplugged or stops, a red banner
+  says so, the menu bar dot turns red, and nothing is sent, so Backstage shows the analyzer
+  offline after 3 seconds rather than a frozen number. Plug it back in and it starts again.
+- **Sample rate changes are shown.** It asks the interface for 48 kHz and shows the rate
+  it actually got. If something else changes the rate, a banner says so and the meter follows.
+- **Clipping is shown everywhere:** the CLIP light, a red banner, and the `clip` flag sent
+  to Backstage. You can't calibrate while the input is clipping.
+- **Measuring never slows the audio.** The audio input only copies samples into a lock-free
+  buffer. All filtering, FFTs and sending happen on a separate queue. If that queue ever falls
+  behind, the Input panel shows how many samples were dropped.
+- **The setup file is protected.** Settings are plain JSON in
+  `~/Library/Application Support/RoomAnalyzer/config.json`, and edits to the file are picked up
+  within a second. Every setup that loads or saves cleanly is copied to
+  `config.last-good.json`. If `config.json` has a mistake in it, Room Analyzer runs on that copy
+  and says so. Before saving over a broken file, it keeps that file as
+  `config.unreadable-<date>.json`.
+- **The key is in the Keychain**, not in the setup file.
+
+## Trying it without an interface
+
+`ROOMANALYZER_FAKE_INPUT=1` measures a built-in test signal (pink noise with a 1 kHz tone)
+instead of an interface, with no microphone permission needed. `ROOMANALYZER_CONFIG_DIR` and
+`ROOMANALYZER_KEY` keep a test run away from the real setup and Keychain:
+
+```bash
+open -n --env ROOMANALYZER_FAKE_INPUT=1 --env ROOMANALYZER_CONFIG_DIR=/tmp/ra-test --env ROOMANALYZER_KEY=YOUR-KEY "Room Analyzer.app"
+```
+
+## How it measures
+
+- **Weighting:** A and C filters are built from the IEC 61672-1 analogue poles by the bilinear
+  transform, at whatever sample rate the interface runs. The 12.2 kHz pole is pre-warped at
+  10 kHz. The response is within 0.1 dB of the standard up to 2 kHz, within 0.45 dB up to
+  10 kHz at 44.1 and 48 kHz, and inside class 1 tolerance to 16 kHz. The tests check this
+  with sine tones.
+- **Time weighting:** exponential on the squared signal, Fast τ = 0.125 s, Slow τ = 1 s.
+  dBFS is referenced so a full-scale sine reads 0 dBFS. dB SPL = dBFS + the calibration offset.
+- **Spectrum:**
+  - A Hann-windowed FFT of 16384 points (8192 or 32768 in Settings), with 50% overlap.
+  - Power is averaged exponentially: Fast 0.3 s, Medium 1 s, Slow 3 s.
+  - The mic correction is subtracted per FFT bin, interpolated on a log-frequency axis.
+  - Bin power is summed between the IEC 61260-1 base-10 band edges.
+  - A band with fewer than 2 FFT bins is too narrow to mean anything. It's left empty in the
+    app and sent as `null`. This only happens at the very bottom with an 8192 FFT.
+- **Protocol:** `hello` every 5 s and `frame` ten times a second, as in Backstage's
+  `docs/ROOM-ANALYZER-PLAN.md`, over `ws://<backstage>:8080/ws/analyzer` with the header
+  `x-analyzer-key`.

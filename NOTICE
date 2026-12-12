@@ -1,0 +1,14 @@
+Room Analyzer
+Copyright 2026 GP Production
+
+Sources/DesignKit comes from Camera Control (https://github.com/gpproduction/camera-control)
+and is adapted from Churchfront Kit (https://github.com/Churchfront/churchfront-kit),
+Copyright 2026 Churchfront LLC, licensed under the Apache License 2.0. Files were renamed
+and changed; see the git history for what changed.
+
+This product includes the Figtree typeface, Copyright 2022 The Figtree Project
+Authors, licensed under the SIL Open Font License 1.1 (Resources/OFL.txt).
+
+"Churchfront" is a registered trademark of Churchfront LLC. It is used here only to
+describe where this code came from. Room Analyzer is not affiliated with or endorsed
+by Churchfront LLC.

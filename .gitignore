@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+Room Analyzer.app/
+*.xcodeproj/
+.DS_Store
+__pycache__/
