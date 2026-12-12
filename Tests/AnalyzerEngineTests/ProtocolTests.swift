@@ -55,13 +55,26 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual((rta["levels"] as? [Any])?.count, 30)
     }
 
-    func testUncalibratedSendsNoLevels() throws {
+    func testUncalibratedSendsNoSPLButTheSpectrumInDbfs() throws {
         let bands = Bands.bands(.third)
-        let f = FrameMessage.make(reading: reading(), bandsDbfs: bands.map { _ in -60 }, bands: bands, resolution: .third,
+        var dbfs: [Double?] = bands.map { _ in -60.04 }
+        dbfs[0] = nil; dbfs[1] = -170; dbfs[2] = 0.4
+        let f = FrameMessage.make(reading: reading(), bandsDbfs: dbfs, bands: bands, resolution: .third,
                                   offsetDb: nil, includeCenters: true)
-        XCTAssertNil(f.spl[.A]!.slow)
-        XCTAssertTrue(f.levels.allSatisfy { $0 == nil })
+        XCTAssertNil(f.spl[.A]!.slow, "never an uncalibrated number as dB SPL")
+        XCTAssertTrue(f.levelsAreDbfs)
+        XCTAssertEqual(f.levels[3], -60.0)
+        XCTAssertNil(f.levels[0]); XCTAssertNil(f.levels[1], "below -150 dBFS is silence")
+        XCTAssertEqual(f.levels[2], 0, "never above full scale")
         XCTAssertEqual(f.peakDbfs, -6.2, "headroom is still useful without calibration")
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: f.json()) as? [String: Any])
+        let rta = try XCTUnwrap(obj["rta"] as? [String: Any])
+        XCTAssertEqual(rta["unit"] as? String, "dBFS")
+        // Calibrated frames carry no unit (dB SPL), as before.
+        let c = FrameMessage.make(reading: reading(), bandsDbfs: dbfs, bands: bands, resolution: .third, offsetDb: 127, includeCenters: false)
+        XCTAssertFalse(c.levelsAreDbfs)
+        let cobj = try XCTUnwrap(JSONSerialization.jsonObject(with: c.json()) as? [String: Any])
+        XCTAssertNil((cobj["rta"] as? [String: Any])?["unit"])
     }
 
     func testOutOfRangeLevelsBecomeNull() {

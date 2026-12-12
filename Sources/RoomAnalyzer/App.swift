@@ -42,7 +42,7 @@ struct MenuBarLabel: View {
     @EnvironmentObject var a: Analyzer
 
     var body: some View {
-        let level = a.spl(.A).map { String(format: "%.0f dBA", $0) } ?? (a.inputState == .running ? "-- dBA" : "No input")
+        let level = a.spl(.A).map { String(format: "%.0f dBA", $0) } ?? (a.inputState != .running ? "No input" : a.validCalibration == nil ? "Not calibrated" : "-- dBA")
         HStack(spacing: 4) {
             Image(nsImage: Self.dot(color))
             Text(level).monospacedDigit()

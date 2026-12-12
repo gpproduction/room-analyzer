@@ -109,8 +109,11 @@ the key was turned down. It keeps trying by itself: after 1, 2, 4, 8 and 16 seco
 
 ## Safeguards
 
-- **No uncalibrated numbers in Backstage.** Until this input is calibrated, every level goes
-  to Backstage as empty, never as a guess. Backstage shows the analyzer as connected, but no level.
+- **No uncalibrated numbers in Backstage.** Until this input is calibrated, the dB levels go
+  to Backstage as empty, never as a guess. Front of House says **Not calibrated** and explains
+  what to do. The spectrum's shape still shows, in dBFS and labelled "not calibrated", so you can
+  check the mic is working before you have a calibrator (this needs Backstage 0.24 or later).
+  The menu bar says **Not calibrated** too.
 - **A calibration belongs to one input.** It's saved with the interface and channel. Choose a
   different one and a red banner says the calibration is for another input, and levels stop
   going to Backstage until you calibrate it.

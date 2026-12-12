@@ -84,7 +84,9 @@ public struct HelloMessage: Encodable, Equatable {
 }
 
 /// { "type": "frame", "v": 1, "t", "spl": { A|C|Z: { fast, slow } }, "rta": { resolution, weighting, centers?, levels }, "peakDbfs", "clip" }
-/// Levels are calibrated dB SPL; null means silence, no calibration, or a band too narrow to measure.
+/// SPL levels are calibrated dB SPL; null means silence, no calibration, or a band too narrow to measure.
+/// Band levels are dB SPL too, except before calibration: then they're dBFS and `rta.unit` is "dBFS",
+/// so the spectrum's shape still shows (Backstage 0.24+ labels it "not calibrated").
 public struct FrameMessage: Encodable, Equatable {
     public var t: Int64
     public var spl: [Weighting: SPLReading.Pair]
@@ -92,17 +94,19 @@ public struct FrameMessage: Encodable, Equatable {
     /// Sent only in the first frame after a hello, and whenever the bands change.
     public var centers: [Double]?
     public var levels: [Double?]
+    /// True when `levels` are dBFS (no calibration yet), false when they're dB SPL.
+    public var levelsAreDbfs: Bool
     public var peakDbfs: Double?
     public var clip: Bool
 
     public init(t: Int64, spl: [Weighting: SPLReading.Pair], resolution: BandResolution, centers: [Double]?,
-                levels: [Double?], peakDbfs: Double?, clip: Bool) {
+                levels: [Double?], levelsAreDbfs: Bool = false, peakDbfs: Double?, clip: Bool) {
         self.t = t; self.spl = spl; self.resolution = resolution; self.centers = centers
-        self.levels = levels; self.peakDbfs = peakDbfs; self.clip = clip
+        self.levels = levels; self.levelsAreDbfs = levelsAreDbfs; self.peakDbfs = peakDbfs; self.clip = clip
     }
 
-    /// Builds a frame from dBFS readings. With no calibration offset every level is null:
-    /// Backstage must never show an uncalibrated number as dB SPL.
+    /// Builds a frame from dBFS readings. With no calibration offset every SPL is null (Backstage
+    /// must never show an uncalibrated number as dB SPL), and the bands go out as dBFS, marked so.
     public static func make(reading: SPLReading, bandsDbfs: [Double?], bands: [Band], resolution: BandResolution,
                             offsetDb: Double?, includeCenters: Bool, now: Date = Date()) -> FrameMessage {
         func cal(_ v: Double?, lo: Double) -> Double? {
@@ -119,14 +123,17 @@ public struct FrameMessage: Encodable, Equatable {
             t: Int64((now.timeIntervalSince1970 * 1000).rounded()),
             spl: spl, resolution: resolution,
             centers: includeCenters ? bands.map(\.nominal) : nil,
-            levels: bandsDbfs.map { cal($0, lo: -50) },
+            levels: offsetDb == nil
+                ? bandsDbfs.map { $0.flatMap { $0 >= -150 ? AnalyzerProtocol.r1(min(0, $0)) : nil } }
+                : bandsDbfs.map { cal($0, lo: -50) },
+            levelsAreDbfs: offsetDb == nil,
             peakDbfs: reading.peakDbfs.map { max(-200, AnalyzerProtocol.r1($0)) },
             clip: reading.clip)
     }
 
     enum K: String, CodingKey { case type, v, t, spl, rta, peakDbfs, clip }
     enum PairK: String, CodingKey { case fast, slow }
-    enum RtaK: String, CodingKey { case resolution, weighting, centers, levels }
+    enum RtaK: String, CodingKey { case resolution, weighting, unit, centers, levels }
     enum WK: String, CodingKey { case A, C, Z }
 
     public func encode(to encoder: Encoder) throws {
@@ -143,6 +150,7 @@ public struct FrameMessage: Encodable, Equatable {
         var r = c.nestedContainer(keyedBy: RtaK.self, forKey: .rta)
         try r.encode(resolution.rawValue, forKey: .resolution)
         try r.encode("Z", forKey: .weighting)
+        if levelsAreDbfs { try r.encode("dBFS", forKey: .unit) }
         if let centers { try r.encode(centers, forKey: .centers) }
         try r.encode(levels, forKey: .levels)
         try c.encode(peakDbfs, forKey: .peakDbfs)

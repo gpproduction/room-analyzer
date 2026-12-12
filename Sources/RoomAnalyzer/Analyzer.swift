@@ -380,7 +380,7 @@ final class Analyzer: ObservableObject {
         }
         let snap = core.snapshot()
         let overruns = ring.overruns
-        // Uncalibrated, every level goes out as null: Backstage never shows dBFS as dB SPL.
+        // Uncalibrated, every SPL goes out as null and the spectrum as dBFS, marked so.
         sender.send(FrameMessage.make(reading: snap.reading, bandsDbfs: snap.bandsDbfs, bands: snap.bands,
                                       resolution: snap.resolution, offsetDb: mqOffset, includeCenters: true))
         DispatchQueue.main.async { [weak self] in
