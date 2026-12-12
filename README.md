@@ -93,12 +93,18 @@ the key was turned down. It keeps trying by itself: after 1, 2, 4, 8 and 16 seco
 - **Loud when the input disappears.** If the interface is unplugged or stops, a red banner
   says so, the menu bar dot turns red, and nothing is sent, so Backstage shows the analyzer
   offline after 3 seconds rather than a frozen number. Plug it back in and it starts again.
+- **No restart loops.** macOS sends "configuration changed" notices for all sorts of reasons,
+  including right after an input starts. Room Analyzer restarts the input only if it really
+  stopped or its rate or channels changed, and keeps the averages and any calibration in progress
+  across a restart. If an input restarts more than 5 times in 10 seconds, it stops and says so
+  rather than looping.
 - **Sample rate changes are shown.** It asks the interface for 48 kHz and shows the rate
   it actually got. If something else changes the rate, a banner says so and the meter follows.
 - **Clipping is shown everywhere:** the CLIP light, a red banner, and the `clip` flag sent
   to Backstage. You can't calibrate while the input is clipping.
-- **Measuring never slows the audio.** The audio input only copies samples into a lock-free
-  buffer. All filtering, FFTs and sending happen on a separate queue. If that queue ever falls
+- **Measuring never slows the audio.** The input is read with Core Audio's HAL input unit
+  (input only, so the Mac's output is never touched), and its callback only copies the chosen
+  channel into a lock-free buffer. All filtering, FFTs and sending happen on a separate queue. If that queue ever falls
   behind, the Input panel shows how many samples were dropped.
 - **The setup file is protected.** Settings are plain JSON in
   `~/Library/Application Support/RoomAnalyzer/config.json`, and edits to the file are picked up
@@ -107,6 +113,18 @@ the key was turned down. It keeps trying by itself: after 1, 2, 4, 8 and 16 seco
   and says so. Before saving over a broken file, it keeps that file as
   `config.unreadable-<date>.json`.
 - **The key is in the Keychain**, not in the setup file.
+
+## Troubleshooting
+
+Room Analyzer writes a few notes to the macOS log (subsystem `com.gpproduction.roomanalyzer`):
+the input it opened, restarts and why, and once a minute how many samples arrived. To read them:
+
+```bash
+log show --last 30m --predicate 'subsystem == "com.gpproduction.roomanalyzer"'
+```
+
+Each `./build.sh` signs the app afresh, so macOS asks for microphone permission again after
+every build. That's expected for a development build.
 
 ## Trying it without an interface
 

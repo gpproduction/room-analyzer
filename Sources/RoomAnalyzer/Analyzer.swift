@@ -2,6 +2,16 @@ import Foundation
 import Combine
 import AVFoundation
 import ServiceManagement
+import os
+
+/// Notes for troubleshooting: the unified log (subsystem com.gpproduction.roomanalyzer) and stderr.
+enum appLog {
+    static let logger = Logger(subsystem: "com.gpproduction.roomanalyzer", category: "app")
+    static func notice(_ s: String) {
+        logger.notice("\(s)")
+        FileHandle.standardError.write(Data("\(Date()) \(s)\n".utf8))
+    }
+}
 import AnalyzerEngine
 
 /// What the whole app shares: the input, the measuring chain, calibration and the link to
@@ -60,9 +70,16 @@ final class Analyzer: ObservableObject {
     private var pull: DispatchSourceTimer?
     private var publishTimer: DispatchSourceTimer?
     private var mqOffset: Double?
+    /// Samples measured and their peak since the last health note.
+    private var health = (samples: 0, peak: Float(0), since: Date())
 
     private var bag = Set<AnyCancellable>()
     private var startedWith: (uid: String, channel: Int, rta: RTASettings, corr: String?)?
+    /// The measuring chain in use, kept across an input restart on the same device, rate and
+    /// settings, so a blip doesn't wipe the averages or spoil a calibration in progress.
+    private var currentCore: (core: AnalyzerCore, uid: String, channel: Int, corr: String?)?
+    private var pendingRestart: DispatchWorkItem?
+    private var restartGuard = RestartGuard()
 
     private init() {
         sender.onState = { [weak self] s in
@@ -121,7 +138,11 @@ final class Analyzer: ObservableObject {
     // MARK: Actions
 
     func choose(device: InputDevice, channel: Int) {
+        restartGuard.reset()
+        let retry: Bool
+        if case .failed = inputState { retry = true } else { retry = false }
         store.update { $0.input = .init(uid: device.uid, name: device.name, channel: max(1, min(channel, device.channels))) }
+        if retry { apply(force: true) }
     }
 
     func setKey(_ k: String) {
@@ -251,7 +272,14 @@ final class Analyzer: ObservableObject {
             if let previous, previous != rate { rateChange = (previous, rate) }
             sampleRate = rate
             startedWith = (dev.uid, channel, c.rta, c.correctionFile)
-            let core = AnalyzerCore(sampleRate: rate, settings: c.rta, correction: correction)
+            let core: AnalyzerCore
+            if let cur = currentCore, cur.core.sampleRate == rate, cur.core.settings == c.rta,
+               cur.uid == dev.uid, cur.channel == channel, cur.corr == c.correctionFile {
+                core = cur.core
+            } else {
+                core = AnalyzerCore(sampleRate: rate, settings: c.rta, correction: correction)
+                currentCore = (core, dev.uid, channel, c.correctionFile)
+            }
             bands = core.spectrum.bands
             binCounts = core.spectrum.binCounts
             mq.async { [weak self] in
@@ -272,10 +300,28 @@ final class Analyzer: ObservableObject {
         mq.async { [weak self] in self?.core = nil; self?.ring = nil; self?.mqOffset = nil }
     }
 
-    /// The engine stopped by itself: the device went away, or its rate or channels changed.
+    /// macOS said the input's configuration changed. Wait for the burst of notices to settle,
+    /// then restart only if the input really stopped or changed (see InputWatch).
     private func restart(reason: String) {
-        refreshDevices()
-        apply(force: true)
+        pendingRestart?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.refreshDevices()
+            guard self.fakeMode || self.input.needsRestart() || self.currentDevice == nil else {
+                appLog.notice("audio \(reason) notice: input unchanged, carrying on")
+                return
+            }
+            guard self.restartGuard.allow() else {
+                appLog.notice("audio input keeps restarting; stopped")
+                self.stopInput()
+                self.inputState = .failed("The input keeps restarting by itself. Check the interface's connection and settings in Audio MIDI Setup, then choose the input again.")
+                return
+            }
+            appLog.notice("audio \(reason) notice: input stopped or changed, restarting")
+            self.apply(force: true)
+        }
+        pendingRestart = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + InputWatch.settle, execute: item)
     }
 
     /// Hands the calibration offset to the measuring queue and the hello to the sender.
@@ -316,13 +362,22 @@ final class Analyzer: ObservableObject {
             while true {
                 let n = ring.read(into: buf)
                 if n == 0 { break }
-                core.process(UnsafeBufferPointer(rebasing: buf[0..<n]))
+                let chunk = UnsafeBufferPointer(rebasing: buf[0..<n])
+                health.samples += n
+                for x in chunk where abs(x) > health.peak { health.peak = abs(x) }
+                core.process(chunk)
             }
         }
     }
 
     private func publish() {
         guard let core, let ring else { return }
+        let age = Date().timeIntervalSince(health.since)
+        // A note every minute, or every 10 s while nothing is arriving: enough to see a dead input in the log.
+        if age >= (health.peak > 0 ? 60 : 10) {
+            appLog.notice("input health: \(health.samples) samples in \(String(format: "%.1f", age)) s, peak \(health.peak), overruns \(ring.overruns)")
+            health = (0, 0, Date())
+        }
         let snap = core.snapshot()
         let overruns = ring.overruns
         // Uncalibrated, every level goes out as null: Backstage never shows dBFS as dB SPL.

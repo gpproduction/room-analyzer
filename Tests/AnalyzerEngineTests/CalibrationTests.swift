@@ -114,3 +114,29 @@ final class MicCorrectionTests: XCTestCase {
         XCTAssertEqual(c.db(at: 20000), 4)
     }
 }
+
+final class InputWatchTests: XCTestCase {
+    let f48 = InputWatch.Format(sampleRate: 48000, channels: 2)
+
+    func testANoticeWhileRunningUnchangedIsIgnored() {
+        XCTAssertFalse(InputWatch.needsRestart(running: true, startedWith: f48, now: f48))
+    }
+
+    func testRestartWhenStoppedOrChanged() {
+        XCTAssertTrue(InputWatch.needsRestart(running: false, startedWith: f48, now: f48))
+        XCTAssertTrue(InputWatch.needsRestart(running: true, startedWith: f48, now: .init(sampleRate: 44100, channels: 2)))
+        XCTAssertTrue(InputWatch.needsRestart(running: true, startedWith: f48, now: .init(sampleRate: 48000, channels: 4)))
+        XCTAssertTrue(InputWatch.needsRestart(running: true, startedWith: f48, now: nil))
+        XCTAssertTrue(InputWatch.needsRestart(running: true, startedWith: nil, now: f48))
+    }
+
+    func testRestartGuardStopsALoop() {
+        var g = RestartGuard(limit: 3, window: 10)
+        let t0 = Date()
+        XCTAssertTrue(g.allow(now: t0))
+        XCTAssertTrue(g.allow(now: t0.addingTimeInterval(1)))
+        XCTAssertTrue(g.allow(now: t0.addingTimeInterval(2)))
+        XCTAssertFalse(g.allow(now: t0.addingTimeInterval(3)), "a fourth restart within 10 s is a loop")
+        XCTAssertTrue(g.allow(now: t0.addingTimeInterval(11.5)), "old restarts age out")
+    }
+}

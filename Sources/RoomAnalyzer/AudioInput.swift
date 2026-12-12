@@ -80,17 +80,60 @@ enum CoreAudioDevices {
     }
 }
 
-/// Reads one channel of one input device into a lock-free ring. The tap does nothing but
-/// copy samples: all measuring happens on Analyzer's own queue.
+/// What the input callback needs, allocated before the input starts so the callback itself
+/// never allocates, locks or waits.
+final class InputContext {
+    let unit: AudioUnit
+    let ring: SampleRing
+    let channel: Int
+    let maxFrames: UInt32
+    let buffers: UnsafeMutableAudioBufferListPointer
+
+    init(unit: AudioUnit, ring: SampleRing, channels: Int, channel: Int, maxFrames: UInt32) {
+        self.unit = unit
+        self.ring = ring
+        self.channel = channel
+        self.maxFrames = maxFrames
+        buffers = AudioBufferList.allocate(maximumBuffers: channels)
+        for i in 0..<channels {
+            let bytes = Int(maxFrames) * MemoryLayout<Float>.size
+            buffers[i] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(bytes),
+                                     mData: UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 16))
+        }
+    }
+
+    deinit {
+        for b in buffers { b.mData?.deallocate() }
+        buffers.unsafeMutablePointer.deallocate()
+    }
+}
+
+/// Runs on Core Audio's real-time thread: render the input into the preallocated buffers and
+/// copy the chosen channel into the ring. Nothing else.
+private let inputCallback: AURenderCallback = { refCon, flags, timeStamp, bus, frames, _ in
+    let ctx = Unmanaged<InputContext>.fromOpaque(refCon).takeUnretainedValue()
+    guard frames <= ctx.maxFrames else { return noErr }
+    let abl = ctx.buffers
+    let bytes = frames * UInt32(MemoryLayout<Float>.size)
+    for i in 0..<abl.count { abl[i].mDataByteSize = bytes }
+    let status = AudioUnitRender(ctx.unit, flags, timeStamp, bus, frames, abl.unsafeMutablePointer)
+    guard status == noErr, ctx.channel < abl.count, let p = abl[ctx.channel].mData else { return status }
+    ctx.ring.write(p.assumingMemoryBound(to: Float.self), count: Int(frames))
+    return noErr
+}
+
+/// Reads one channel of one input device into a lock-free ring, using Core Audio's HAL
+/// input unit (input on, output off). Unlike an AVAudioEngine tap, it runs without anything
+/// pulling audio through to an output, and it never touches the Mac's output device.
+/// All measuring happens on Analyzer's own queue.
 final class AudioInput {
     enum Failure: Error, CustomStringConvertible {
-        case noAudioUnit, setDevice(OSStatus), noChannels, start(Error)
+        case noAudioUnit, setup(String, OSStatus), noChannels
         var description: String {
             switch self {
-            case .noAudioUnit: "The audio engine has no input."
-            case .setDevice(let s): "Couldn't open the input device (Core Audio error \(s))."
+            case .noAudioUnit: "macOS has no audio input unit."
+            case .setup(let step, let s): "Couldn't open the input device (\(step), Core Audio error \(s))."
             case .noChannels: "The input device has no input channels."
-            case .start(let e): "Couldn't start the input: \(e.localizedDescription)"
             }
         }
     }
@@ -98,59 +141,130 @@ final class AudioInput {
     /// About 5 s at 48 kHz: plenty for the measuring queue, which reads every 10 ms.
     static let ringCapacity = 1 << 18
 
-    private(set) var engine: AVAudioEngine?
+    private var unit: AudioUnit?
+    private var context: InputContext?
     private(set) var ring: SampleRing?
-    private var observer: NSObjectProtocol?
-    /// Called on the main queue when the engine stops by itself (device unplugged, its
-    /// sample rate changed, its channels changed).
+    private var device: AudioDeviceID?
+    /// What the input was started with, to compare against after a change notice.
+    private(set) var startedFormat: InputWatch.Format?
+    private var listeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    /// Called on the main queue when the device stops, disappears, or changes its rate or channels.
     var onConfigurationChange: (() -> Void)?
 
     /// Opens a device and channel (from 0). Asks for 48 kHz; returns the rate actually running.
-    func start(device: InputDevice, channel: Int, preferredRate: Double = 48000) throws -> (rate: Double, ring: SampleRing) {
+    func start(device dev: InputDevice, channel: Int, preferredRate: Double = 48000) throws -> (rate: Double, ring: SampleRing) {
         stop()
-        CoreAudioDevices.setNominalRate(device.id, preferredRate)
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        guard let au = input.audioUnit else { throw Failure.noAudioUnit }
-        var dev = device.id
-        let st = AudioUnitSetProperty(au, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev,
-                                      UInt32(MemoryLayout<AudioDeviceID>.size))
-        guard st == noErr else { throw Failure.setDevice(st) }
-        let format = input.outputFormat(forBus: 0)
-        let count = Int(format.channelCount)
-        guard count > 0, format.sampleRate > 0 else { throw Failure.noChannels }
-        let ch = min(max(0, channel), count - 1)
+        CoreAudioDevices.setNominalRate(dev.id, preferredRate)
+
+        var desc = AudioComponentDescription(componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+                                             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        guard let comp = AudioComponentFindNext(nil, &desc) else { throw Failure.noAudioUnit }
+        var maybe: AudioUnit?
+        var st = AudioComponentInstanceNew(comp, &maybe)
+        guard st == noErr, let au = maybe else { throw Failure.setup("new unit", st) }
+        var ok = false
+        defer { if !ok { AudioUnitUninitialize(au); AudioComponentInstanceDispose(au) } }
+
+        func set<T>(_ prop: AudioUnitPropertyID, _ scope: AudioUnitScope, _ el: AudioUnitElement, _ v: T, _ step: String) throws {
+            var v = v
+            let st = AudioUnitSetProperty(au, prop, scope, el, &v, UInt32(MemoryLayout<T>.size))
+            guard st == noErr else { throw Failure.setup(step, st) }
+        }
+        // Element 1 is the input side, element 0 the output side.
+        try set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, UInt32(1), "enable input")
+        try set(kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, UInt32(0), "disable output")
+        try set(kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, dev.id, "choose device")
+
+        // The device's own format, then ask for the same rate and channels as 32-bit float, one buffer per channel.
+        var hw = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        st = AudioUnitGetProperty(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 1, &hw, &size)
+        guard st == noErr else { throw Failure.setup("read format", st) }
+        let channels = Int(hw.mChannelsPerFrame)
+        let rate = hw.mSampleRate > 0 ? hw.mSampleRate : (CoreAudioDevices.nominalRate(dev.id) ?? preferredRate)
+        guard channels > 0 else { throw Failure.noChannels }
+        let fmt = AudioStreamBasicDescription(
+            mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: UInt32(channels),
+            mBitsPerChannel: 32, mReserved: 0)
+        try set(kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, fmt, "set format")
+
+        var maxFrames: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        AudioUnitGetProperty(au, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxFrames, &size)
+        maxFrames = max(maxFrames, 4096)
+
         let ring = SampleRing(capacity: Self.ringCapacity)
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
-            // Real-time adjacent: no allocation, no locks, no Swift arrays. Copy and go.
-            guard let data = buffer.floatChannelData else { return }
-            let n = Int(buffer.frameLength)
-            if buffer.format.isInterleaved {
-                ring.write(data[0] + ch, count: n, stride: Int(buffer.format.channelCount))
-            } else if ch < Int(buffer.format.channelCount) {
-                ring.write(data[ch], count: n)
-            }
-        }
-        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            self?.onConfigurationChange?()
-        }
-        engine.prepare()
-        do { try engine.start() } catch {
-            input.removeTap(onBus: 0)
-            throw Failure.start(error)
-        }
-        self.engine = engine
+        let ctx = InputContext(unit: au, ring: ring, channels: channels, channel: min(max(0, channel), channels - 1), maxFrames: maxFrames)
+        try set(kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 0,
+                AURenderCallbackStruct(inputProc: inputCallback, inputProcRefCon: Unmanaged.passUnretained(ctx).toOpaque()), "set callback")
+
+        st = AudioUnitInitialize(au)
+        guard st == noErr else { throw Failure.setup("initialise", st) }
+        st = AudioOutputUnitStart(au)
+        guard st == noErr else { throw Failure.setup("start", st) }
+        ok = true
+
+        unit = au
+        context = ctx
         self.ring = ring
-        return (format.sampleRate, ring)
+        device = dev.id
+        startedFormat = .init(sampleRate: rate, channels: channels)
+        appLog.notice("input started: \(dev.name), \(channels) ch, \(rate) Hz, up to \(maxFrames) frames")
+        watch(dev.id)
+        return (rate, ring)
     }
 
     func stop() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil
+        unwatch()
+        if let unit {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
+            AudioComponentInstanceDispose(unit)
+        }
+        unit = nil
+        context = nil   // after the unit is gone, so the callback can't be using it
         ring = nil
+        device = nil
+        startedFormat = nil
+    }
+
+    /// Whether the running input has really stopped or changed since it started.
+    func needsRestart() -> Bool {
+        guard let unit, let device else { return true }
+        var running: UInt32 = 0, alive: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        AudioUnitGetProperty(unit, kAudioOutputUnitProperty_IsRunning, kAudioUnitScope_Global, 0, &running, &size)
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        size = UInt32(MemoryLayout<UInt32>.size)
+        let aliveOK = AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &alive) == noErr && alive != 0
+        let now = CoreAudioDevices.nominalRate(device).map { InputWatch.Format(sampleRate: $0, channels: CoreAudioDevices.inputChannels(device)) }
+        return InputWatch.needsRestart(running: running != 0 && aliveOK, startedWith: startedFormat, now: now)
+    }
+
+    /// Listens for the device dying or changing its rate or channels.
+    private func watch(_ id: AudioDeviceID) {
+        let selectors: [(AudioObjectPropertySelector, AudioObjectPropertyScope)] = [
+            (kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal),
+            (kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal),
+            (kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput),
+        ]
+        for (sel, scope) in selectors {
+            var addr = AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.onConfigurationChange?() }
+            if AudioObjectAddPropertyListenerBlock(id, &addr, .main, block) == noErr { listeners.append((addr, block)) }
+        }
+    }
+
+    private func unwatch() {
+        guard let device else { listeners.removeAll(); return }
+        for (addr, block) in listeners {
+            var a = addr
+            AudioObjectRemovePropertyListenerBlock(device, &a, .main, block)
+        }
+        listeners.removeAll()
     }
 
     static func permission() -> AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
