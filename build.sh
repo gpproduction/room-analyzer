@@ -3,6 +3,9 @@
 set -e
 cd "$(dirname "$0")"
 MODE=${1:-release}
+# The release workflow sets these from the tag (v1.2.0 → 1.2.0) and run number.
+VERSION=${VERSION:-1.0.0}
+BUILD=${BUILD:-1}
 swift build -c $MODE
 BIN="$(swift build -c $MODE --show-bin-path)/RoomAnalyzer"
 APP="Room Analyzer.app"
@@ -21,8 +24,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.gpproduction.roomanalyzer</string>
   <key>CFBundleExecutable</key><string>RoomAnalyzer</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>

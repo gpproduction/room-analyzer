@@ -27,8 +27,32 @@ Closing the window keeps it measuring.
 - `Sources/DesignKit`: colours and the Figtree font, shared with Camera Control.
 - `Sources/RoomAnalyzer`: the app.
 
+## Getting the app
+
+In Backstage, go to **Admin → Settings → Room Analyzer** and click **Download Room Analyzer for Mac**.
+(It's the latest release from this repository:
+`https://github.com/gpproduction/room-analyzer/releases/latest/download/Room-Analyzer.zip`.)
+
+1. Unzip it and drag **Room Analyzer** into **Applications**.
+2. Open it. The first time, macOS may say it can't check the app for malicious software,
+   because it isn't notarized by Apple. Click **Done**, open **System Settings → Privacy & Security**,
+   scroll down and click **Open Anyway** next to Room Analyzer, then confirm.
+3. When it asks to use the microphone, click **Allow**.
+
+## Building and releasing
+
 Build (on a Mac with Xcode 15 or later): `./build.sh` (or `./build.sh debug`) makes
 `Room Analyzer.app`, with the bundle ID `com.gpproduction.roomanalyzer`. `swift test` runs the tests.
+`python3 Tools/make-icon.py` redraws the app icon (it needs Pillow).
+
+To release a new version, tag it and push the tag:
+
+```bash
+git tag v1.0.1 && git push origin v1.0.1
+```
+
+The **Release** workflow tests and builds it on macOS, then publishes `Room-Analyzer.zip` as a
+GitHub release. Backstage's download button always gets the newest one.
 
 ## Recommended mic chain
 
@@ -124,7 +148,7 @@ log show --last 30m --predicate 'subsystem == "com.gpproduction.roomanalyzer"'
 ```
 
 Each `./build.sh` signs the app afresh, so macOS asks for microphone permission again after
-every build. That's expected for a development build.
+every build or new version. That's expected: the app isn't signed with an Apple developer ID.
 
 ## Trying it without an interface
 

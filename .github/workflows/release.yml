@@ -1,0 +1,41 @@
+# Builds Room Analyzer.app on macOS and attaches Room-Analyzer.zip to a GitHub release.
+# Backstage's "Download Room Analyzer" button links to the latest release:
+#   https://github.com/gpproduction/room-analyzer/releases/latest/download/Room-Analyzer.zip
+#
+# To release: git tag v1.0.1 && git push origin v1.0.1
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and release
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests
+        run: swift test
+      - name: Build the app
+        env:
+          BUILD: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}" ./build.sh release
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "Room Analyzer.app/Contents/Info.plist"
+      - name: Zip
+        # ditto keeps the bundle's symlinks, permissions and signature intact.
+        run: ditto -c -k --keepParent "Room Analyzer.app" Room-Analyzer.zip
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" Room-Analyzer.zip \
+            --title "Room Analyzer ${GITHUB_REF_NAME#v}" \
+            --notes "Download **Room-Analyzer.zip**, unzip it and drag **Room Analyzer** into Applications. The first time, macOS may say it can't check the app: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. See the README for setting it up."
