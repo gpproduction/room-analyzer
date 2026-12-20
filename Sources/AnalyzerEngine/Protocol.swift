@@ -83,7 +83,8 @@ public struct HelloMessage: Encodable, Equatable {
     }
 }
 
-/// { "type": "frame", "v": 1, "t", "spl": { A|C|Z: { fast, slow } }, "rta": { resolution, weighting, centers?, levels }, "peakDbfs", "clip" }
+/// { "type": "frame", "v": 1, "t", "spl": { A|C|Z: { fast, slow } }, "rta": { resolution, weighting, centers?, levels }, "peakDbfs", "peaks": { A|C|Z }, "clip" }
+/// `peakDbfs` is the raw sample peak; `peaks` (app 1.2+) are the weighted signals' peaks, also in dBFS (±1.0 is 0).
 /// SPL levels are calibrated dB SPL; null means silence, no calibration, or a band too narrow to measure.
 /// Band levels are dB SPL too, except before calibration: then they're dBFS and `rta.unit` is "dBFS",
 /// so the spectrum's shape still shows (Backstage 0.24+ labels it "not calibrated").
@@ -97,12 +98,13 @@ public struct FrameMessage: Encodable, Equatable {
     /// True when `levels` are dBFS (no calibration yet), false when they're dB SPL.
     public var levelsAreDbfs: Bool
     public var peakDbfs: Double?
+    public var peaks: [Weighting: Double]
     public var clip: Bool
 
     public init(t: Int64, spl: [Weighting: SPLReading.Pair], resolution: BandResolution, centers: [Double]?,
-                levels: [Double?], levelsAreDbfs: Bool = false, peakDbfs: Double?, clip: Bool) {
+                levels: [Double?], levelsAreDbfs: Bool = false, peakDbfs: Double?, peaks: [Weighting: Double] = [:], clip: Bool) {
         self.t = t; self.spl = spl; self.resolution = resolution; self.centers = centers
-        self.levels = levels; self.levelsAreDbfs = levelsAreDbfs; self.peakDbfs = peakDbfs; self.clip = clip
+        self.levels = levels; self.levelsAreDbfs = levelsAreDbfs; self.peakDbfs = peakDbfs; self.peaks = peaks; self.clip = clip
     }
 
     /// Builds a frame from dBFS readings. With no calibration offset every SPL is null (Backstage
@@ -128,10 +130,11 @@ public struct FrameMessage: Encodable, Equatable {
                 : bandsDbfs.map { cal($0, lo: -50) },
             levelsAreDbfs: offsetDb == nil,
             peakDbfs: reading.peakDbfs.map { max(-200, AnalyzerProtocol.r1($0)) },
+            peaks: reading.peaks.mapValues { max(-200, AnalyzerProtocol.r1($0)) },
             clip: reading.clip)
     }
 
-    enum K: String, CodingKey { case type, v, t, spl, rta, peakDbfs, clip }
+    enum K: String, CodingKey { case type, v, t, spl, rta, peakDbfs, peaks, clip }
     enum PairK: String, CodingKey { case fast, slow }
     enum RtaK: String, CodingKey { case resolution, weighting, unit, centers, levels }
     enum WK: String, CodingKey { case A, C, Z }
@@ -154,6 +157,10 @@ public struct FrameMessage: Encodable, Equatable {
         if let centers { try r.encode(centers, forKey: .centers) }
         try r.encode(levels, forKey: .levels)
         try c.encode(peakDbfs, forKey: .peakDbfs)
+        var pk = c.nestedContainer(keyedBy: WK.self, forKey: .peaks)
+        try pk.encode(peaks[.A], forKey: .A)
+        try pk.encode(peaks[.C], forKey: .C)
+        try pk.encode(peaks[.Z], forKey: .Z)
         try c.encode(clip, forKey: .clip)
     }
 

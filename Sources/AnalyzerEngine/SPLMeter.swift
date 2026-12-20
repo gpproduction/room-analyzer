@@ -46,11 +46,15 @@ public struct SPLReading: Sendable, Equatable {
         public init(fast: Double?, slow: Double?) { self.fast = fast; self.slow = slow }
     }
     public var levels: [Weighting: Pair]
+    /// The raw sample peak: what the clip light goes by.
     public var peakDbfs: Double?
+    /// The peak of each weighted signal (LApeak, LCpeak, LZpeak), in dBFS.
+    public var peaks: [Weighting: Double]
     public var clip: Bool { (peakDbfs ?? -.infinity) >= Level.clipDbfs }
 
-    public init(levels: [Weighting: Pair], peakDbfs: Double?) {
+    public init(levels: [Weighting: Pair], peakDbfs: Double?, peaks: [Weighting: Double] = [:]) {
         self.levels = levels
+        self.peaks = peaks
         self.peakDbfs = peakDbfs
     }
 }
@@ -61,7 +65,7 @@ public struct SPLMeter: Sendable {
     public let sampleRate: Double
     var filterA: WeightingFilter, filterC: WeightingFilter
     var fast: [TimeWeighting], slow: [TimeWeighting]   // indexed A, C, Z
-    var peak = 0.0
+    var peak = 0.0, peakA = 0.0, peakC = 0.0
     // Energy sums for a calibration capture (Z, unweighted).
     var captureSum = 0.0, captureCount = 0, capturePeak = 0.0
     public private(set) var capturing = false
@@ -80,6 +84,7 @@ public struct SPLMeter: Sendable {
             let ax = abs(x)
             if ax > peak { peak = ax }
             let a = filterA.process(x), c = filterC.process(x)
+            peakA = max(peakA, abs(a)); peakC = max(peakC, abs(c))
             let aa = a * a, cc = c * c, zz = x * x
             fast[0].add(aa); slow[0].add(aa)
             fast[1].add(cc); slow[1].add(cc)
@@ -102,8 +107,10 @@ public struct SPLMeter: Sendable {
         for (i, w) in [Weighting.A, .C, .Z].enumerated() {
             levels[w] = .init(fast: Level.dbfs(meanSquare: fast[i].meanSquare), slow: Level.dbfs(meanSquare: slow[i].meanSquare))
         }
-        let r = SPLReading(levels: levels, peakDbfs: Level.peakDbfs(peak))
-        peak = 0
+        var peaks: [Weighting: Double] = [:]
+        peaks[.A] = Level.peakDbfs(peakA); peaks[.C] = Level.peakDbfs(peakC); peaks[.Z] = Level.peakDbfs(peak)
+        let r = SPLReading(levels: levels, peakDbfs: Level.peakDbfs(peak), peaks: peaks)
+        peak = 0; peakA = 0; peakC = 0
         return r
     }
 

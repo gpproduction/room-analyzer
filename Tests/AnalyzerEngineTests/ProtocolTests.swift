@@ -18,7 +18,7 @@ final class ProtocolTests: XCTestCase {
         let f = FrameMessage.make(reading: reading(), bandsDbfs: dbfs, bands: bands, resolution: .third,
                                   offsetDb: 127.4, includeCenters: true, now: Date(timeIntervalSince1970: 1765720000.123))
         let o = try object(f.json())
-        XCTAssertEqual(Set(o.keys), ["type", "v", "t", "spl", "rta", "peakDbfs", "clip"])
+        XCTAssertEqual(Set(o.keys), ["type", "v", "t", "spl", "rta", "peakDbfs", "peaks", "clip"])
         XCTAssertEqual(o["type"] as? String, "frame")
         XCTAssertEqual(o["v"] as? Int, 1)
         XCTAssertEqual(o["t"] as? Int64, 1765720000123)

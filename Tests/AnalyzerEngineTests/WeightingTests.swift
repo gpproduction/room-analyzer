@@ -122,6 +122,25 @@ final class SPLMeterTests: XCTestCase {
         XCTAssertFalse(SPLReading(levels: [:], peakDbfs: -0.6).clip)
     }
 
+    func testPeaksFollowTheWeighting() {
+        var m = SPLMeter(sampleRate: 48000)
+        m.process(sine(63, amp: 0.1, seconds: 2))
+        _ = m.read()                                  // drop the filters' start-up
+        m.process(sine(63, amp: 0.1, seconds: 1))     // 63 whole cycles: carries straight on
+        let low = m.read()
+        XCTAssertEqual(low.peaks[.Z]!, -20, accuracy: 0.05)
+        XCTAssertEqual(low.peaks[.C]!, -20.8, accuracy: 0.3)
+        XCTAssertEqual(low.peaks[.A]!, -46.2, accuracy: 0.3, "a low thump barely moves the A peak")
+
+        var k = SPLMeter(sampleRate: 48000)
+        k.process(sine(1000, amp: 0.1, seconds: 2))
+        _ = k.read()
+        k.process(sine(1000, amp: 0.1, seconds: 1))
+        let mid = k.read()
+        for w in Weighting.allCases { XCTAssertEqual(mid.peaks[w]!, -20, accuracy: 0.05) }
+        XCTAssertNil(k.read().peaks[.A], "read() resets the peaks")
+    }
+
     func testPeakResetsOnRead() {
         var m = SPLMeter(sampleRate: 48000)
         m.process([0.5, -0.9, 0.2])
