@@ -7,20 +7,26 @@ import AnalyzerEngine
 struct RoomAnalyzerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var analyzer = Analyzer.shared
+    @StateObject private var updater = Updater.shared
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Room Analyzer", id: "main") {
-            MainView().environmentObject(analyzer).preferredColorScheme(.dark)
+            MainView().environmentObject(analyzer).environmentObject(updater).preferredColorScheme(.dark)
         }
         .defaultSize(width: 1180, height: 720)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                CheckForUpdatesButton().environmentObject(updater)
+            }
+        }
 
         Settings {
-            SettingsView().environmentObject(analyzer)
+            SettingsView().environmentObject(analyzer).environmentObject(updater)
         }
 
         MenuBarExtra {
-            MenuBarPanel().environmentObject(analyzer)
+            MenuBarPanel().environmentObject(analyzer).environmentObject(updater)
         } label: {
             MenuBarLabel().environmentObject(analyzer)
         }
@@ -33,8 +39,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SignalFont.register()
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Updater.shared.start()
+    }
+
     /// Closing the window keeps measuring and sending; the menu bar shows the level.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+/// Room Analyzer → Check for Updates…: opens Settings, where the answer shows.
+struct CheckForUpdatesButton: View {
+    @EnvironmentObject var u: Updater
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("Check for Updates…") {
+            openSettings()
+            Task { await u.check() }
+        }
+        .disabled(u.busy)
+    }
 }
 
 /// "88 dBA ●" in the menu bar. The dot is green when Backstage is receiving.
@@ -74,6 +98,7 @@ struct MenuBarLabel: View {
 
 struct MenuBarPanel: View {
     @EnvironmentObject var a: Analyzer
+    @EnvironmentObject var u: Updater
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -95,6 +120,9 @@ struct MenuBarPanel: View {
             }
             if case .lost(let n) = a.inputState {
                 Text("Input gone: \(n)").font(.sans(12, .bold)).foregroundStyle(T.danger)
+            }
+            if let r = u.available {
+                Text("Version \(r.version.description) is ready. Open Room Analyzer to update.").font(.sans(12, .bold)).foregroundStyle(T.accent)
             }
             Divider()
             HStack {

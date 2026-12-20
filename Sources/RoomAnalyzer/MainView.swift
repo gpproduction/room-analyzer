@@ -9,6 +9,7 @@ struct MainView: View {
     var body: some View {
         VStack(spacing: T.s3) {
             banners
+            UpdateStrip()
             HStack(alignment: .top, spacing: T.s3) {
                 VStack(spacing: T.s3) {
                     LevelPanel()

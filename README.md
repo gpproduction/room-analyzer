@@ -23,6 +23,7 @@ Closing the window keeps it measuring.
   - `MicCorrection.swift`: reads mic correction files
   - `Calibration.swift`: the calibration maths and checks
   - `Protocol.swift`: the messages Backstage expects
+  - `Release.swift`: version numbers and GitHub's "latest release" answer
 - `Sources/AudioRing`: a small lock-free buffer between the audio input and the measuring queue.
 - `Sources/DesignKit`: colours and the Figtree font, shared with Camera Control.
 - `Sources/RoomAnalyzer`: the app.
@@ -39,6 +40,22 @@ In Backstage, go to **Admin → Settings → Room Analyzer** and click **Downloa
    scroll down and click **Open Anyway** next to Room Analyzer, then confirm.
 3. When it asks to use the microphone, click **Allow**.
 
+## Updating
+
+From version 1.3 on, there's no need to download it again. Room Analyzer looks for a new version when
+it opens and every 6 hours, and shows a strip across the top of the window when there is one. Click
+**Update and reopen**. To look straight away, choose **Room Analyzer → Check for Updates…**.
+
+- It never installs by itself. Levels stop for a few seconds while it reopens, so don't do it
+  during a service.
+- macOS asks to use the microphone again after each update, because the app isn't signed with an
+  Apple developer ID. Click **Allow**. If it asks about the Keychain (the Backstage key), click
+  **Always Allow**.
+- Your setup and calibration are kept.
+- Before installing, it checks the download against the SHA-256 fingerprint GitHub recorded for the
+  release, and that it really is the Room Analyzer version it says it is. If anything doesn't match,
+  the version you have stays in place.
+
 ## Building and releasing
 
 Build (on a Mac with Xcode 15 or later): `./build.sh` (or `./build.sh debug`) makes
@@ -52,7 +69,8 @@ git tag v1.0.1 && git push origin v1.0.1
 ```
 
 The **Release** workflow tests and builds it on macOS, then publishes `Room-Analyzer.zip` as a
-GitHub release. Backstage's download button always gets the newest one.
+GitHub release. Backstage's download button always gets the newest one, and every copy from 1.3 on
+offers it as an update.
 
 ## Recommended mic chain
 

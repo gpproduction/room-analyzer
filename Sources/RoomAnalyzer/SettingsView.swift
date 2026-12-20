@@ -51,6 +51,7 @@ struct SettingsView: View {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([a.store.url]) }
                 }
             }
+            UpdateSettings()
         }
         .formStyle(.grouped)
         .frame(width: 520)

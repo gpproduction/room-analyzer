@@ -38,4 +38,4 @@ jobs:
           set -euo pipefail
           gh release create "$GITHUB_REF_NAME" Room-Analyzer.zip \
             --title "Room Analyzer ${GITHUB_REF_NAME#v}" \
-            --notes "Download **Room-Analyzer.zip**, unzip it and drag **Room Analyzer** into Applications. The first time, macOS may say it can't check the app: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. See the README for setting it up."
+            --notes "**Already have 1.3 or later?** Click **Update and reopen** in the app. **Installing it for the first time?** Download **Room-Analyzer.zip**, unzip it and drag **Room Analyzer** into Applications. The first time, macOS may say it can't check the app: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. See the README for setting it up."
